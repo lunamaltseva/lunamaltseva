@@ -188,7 +188,7 @@ class Composer extends Component<object, State> {
   strRef: Record<string, (el: SVGPathElement | null) => void> = {};
   lastLane = 1; insHeld = false; litKey = '';
   marqKey = ''; marqEl: HTMLSpanElement | null = null;
-  ac: AudioContext | null = null; buf: AudioBuffer | null = null; src: AudioBufferSourceNode | null = null; decodeId = 0;
+  ac: AudioContext | null = null; buf: AudioBuffer | null = null; src: AudioBufferSourceNode | null = null; decodeId = 0; ctxOff: number | null = null;
   raf = 0; cft = 0; cpt = 0; holdT = 0; playFrom: number | null = null; heard = new Set<number>(); ladder: number[] | null = null;
   ro: ResizeObserver | null = null; stageEl: HTMLDivElement | null = null;
   outFor: Note[] | null = null; outOff = 0; outStr = '';
@@ -315,27 +315,29 @@ class Composer extends Component<object, State> {
     if (m === 'music' && (this.state.mode === 'music' || !this.state.audioName)) this.fileRef.current?.click();
     this.resnap({ mode: m });
   }
-  // Music plays through Web Audio and the timeline reads the same hardware clock the sound comes from,
-  // so the two can't drift apart. Without music the timeline runs on the performance clock.
+  // Music plays through Web Audio and the timeline follows the audio context's clock, so the two can't drift apart.
+  // Like the game (which starts its timer when it calls PlayMusicStream), time counts from when playback starts,
+  // with no compensation for output latency. Without music the timeline runs on the performance clock.
   // Either way it advances at `rate` × real time from its anchor: c0 at a0 (audio) or p0 (performance).
   clock() {
-    if (this.src) return this.c0 + Math.max(0, this.audioNow() - this.a0) * 1000 * this.rate;
+    if (this.src) return this.c0 + Math.max(0, this.ctxNow() - this.a0) * 1000 * this.rate;
     return this.c0 + (performance.now() - this.p0) * this.rate;
   }
-  // Context time of the sample currently reaching the speakers.
-  audioNow() {
-    const ac = this.ac!, ts = ac.getOutputTimestamp?.();
-    if (ts?.contextTime && ts.performanceTime) return ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
-    return ac.currentTime - (ac.outputLatency || ac.baseLatency || 0);
+  // ac.currentTime advances in render-sized steps; follow it on the performance clock so the lanes move smoothly.
+  ctxNow() {
+    const now = performance.now() / 1000, actual = this.ac!.currentTime;
+    if (this.ctxOff == null || Math.abs(now + this.ctxOff - actual) > 0.05) this.ctxOff = actual - now;
+    else this.ctxOff += (actual - (now + this.ctxOff)) * 0.02;
+    return now + this.ctxOff;
   }
   anchor(cur: number) { this.c0 = cur; this.p0 = performance.now(); }
   setSpeed(v: number) {
     v = Math.round(Math.min(2, Math.max(0.2, v)) * 100) / 100;
     if (this.src) {
       // Re-anchor at the moment the new rate takes effect; pitch follows the rate, like a tape.
-      const t = this.ac!.currentTime;
+      const t = this.ctxNow();
       if (t > this.a0) { this.c0 += (t - this.a0) * 1000 * this.rate; this.a0 = t; }
-      this.src.playbackRate.setValueAtTime(v, t);
+      this.src.playbackRate.setValueAtTime(v, this.ac!.currentTime);
     } else if (this.live()) this.anchor(this.clock());
     this.rate = v;
     this.setState({ speed: v });
